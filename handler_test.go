@@ -20,6 +20,7 @@ import (
 	"testing"           // Import the testing package for unit tests.
 	"time"              // Import the time package for deterministic clock control.
 
+	"github.com/thorsphere/lpsrv"  // Import the lpsrv package for baseline security header constants.
 	"github.com/thorsphere/tserr"  // Import the tserr package for assertions.
 	"github.com/thorsphere/tsoidc" // Import the tsoidc package under test.
 )
@@ -134,6 +135,16 @@ func TestOIDCFullFlow(t *testing.T) {
 	if loginRec.Header().Get("Cache-Control") != "no-store" {
 		t.Error("login response missing Cache-Control: no-store")
 	}
+	// Verify the additional baseline security headers applied via lpsrv.SetSecurityHeaders.
+	if got := loginRec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "X-Frame-Options", Actual: got, Want: "DENY"}))
+	}
+	if got := loginRec.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+		t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "Cross-Origin-Resource-Policy", Actual: got, Want: "same-origin"}))
+	}
+	if got := loginRec.Header().Get("Strict-Transport-Security"); got != lpsrv.DefaultHSTS {
+		t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "Strict-Transport-Security", Actual: got, Want: lpsrv.DefaultHSTS}))
+	}
 	loc, err := url.Parse(loginRec.Header().Get("Location"))
 	if err != nil {
 		t.Fatal(tserr.NilExpected(&tserr.NilExpectedArgs{Op: "url.Parse Location", Err: err}))
@@ -217,6 +228,26 @@ func TestOIDCFullFlow(t *testing.T) {
 	auth.HandleLogout(nullOriginNoFetchRec, nullOriginNoFetchReq)
 	if nullOriginNoFetchRec.Code != http.StatusForbidden {
 		t.Errorf("Origin: null without Sec-Fetch-Site status = %d, want 403", nullOriginNoFetchRec.Code)
+	}
+	// Duplicate Origin headers must fail closed against ambiguous CSRF metadata.
+	dupOriginRec := httptest.NewRecorder()
+	dupOriginReq := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	dupOriginReq.Header.Add("Origin", webOrigin)
+	dupOriginReq.Header.Add("Origin", "https://evil.example.test")
+	dupOriginReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	auth.HandleLogout(dupOriginRec, dupOriginReq)
+	if dupOriginRec.Code != http.StatusForbidden {
+		t.Errorf("duplicate Origin logout status = %d, want 403", dupOriginRec.Code)
+	}
+	// Duplicate Sec-Fetch-Site headers must fail closed against ambiguous CSRF metadata.
+	dupFetchRec := httptest.NewRecorder()
+	dupFetchReq := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	dupFetchReq.Header.Set("Origin", webOrigin)
+	dupFetchReq.Header.Add("Sec-Fetch-Site", "same-origin")
+	dupFetchReq.Header.Add("Sec-Fetch-Site", "cross-site")
+	auth.HandleLogout(dupFetchRec, dupFetchReq)
+	if dupFetchRec.Code != http.StatusForbidden {
+		t.Errorf("duplicate Sec-Fetch-Site logout status = %d, want 403", dupFetchRec.Code)
 	}
 	firefoxLogoutRec := httptest.NewRecorder()
 	firefoxLogoutReq := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
@@ -447,8 +478,10 @@ func TestUninitializedAuthenticator(t *testing.T) {
 }
 
 // TestRequireSessionNilNext verifies that RequireSession fails closed with 500
-// Internal Server Error when next is nil, even for authenticated requests.
+// Internal Server Error when next is a nil interface or a typed nil
+// http.HandlerFunc, even for authenticated requests.
 func TestRequireSessionNilNext(t *testing.T) {
+	// Configure an authenticator with a known session secret.
 	secret := strings.Repeat("s", 32)
 	cfg := tsoidc.Config{
 		IssuerURL:     "https://id.example.test",
@@ -458,6 +491,7 @@ func TestRequireSessionNilNext(t *testing.T) {
 		SessionSecret: secret,
 		SessionTTL:    time.Hour,
 	}
+	// Construct the authenticator under test.
 	auth, err := tsoidc.NewAuthenticator(cfg)
 	if err != nil {
 		t.Fatal(tserr.NilExpected(&tserr.NilExpectedArgs{Op: "NewAuthenticator", Err: err}))
@@ -471,28 +505,52 @@ func TestRequireSessionNilNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(tserr.NilExpected(&tserr.NilExpectedArgs{Op: "EncodeSessionCookie", Err: err}))
 	}
-	fallbackCalled := false
-	handler := auth.RequireSession(nil, func(w http.ResponseWriter, _ *http.Request) {
-		fallbackCalled = true
-		w.WriteHeader(http.StatusUnauthorized)
-	})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(sessionCookie)
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("RequireSession nil next status = %d, want 500", rec.Code)
+	// Prepare a typed nil http.HandlerFunc to verify interface-wrapped nil detection.
+	var typedNilHandler http.HandlerFunc
+	// Exercise both nil interface and typed nil http.HandlerFunc inputs.
+	cases := []struct {
+		name string       // The missing-handler scenario name.
+		next http.Handler // The missing downstream handler passed to RequireSession.
+	}{
+		{name: "nil interface", next: nil},
+		{name: "typed nil HandlerFunc", next: typedNilHandler},
 	}
-	if fallbackCalled {
-		t.Error("RequireSession invoked onUnauthenticated for authenticated request with nil next")
-	}
-	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-		t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "Cache-Control", Actual: got, Want: "no-store"}))
-	}
-	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "X-Content-Type-Options", Actual: got, Want: "nosniff"}))
-	}
-	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
-		t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "Referrer-Policy", Actual: got, Want: "no-referrer"}))
+	// Verify every missing-handler variant fails closed with 500 and baseline security headers.
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fallbackCalled := false
+			handler := auth.RequireSession(tc.next, func(w http.ResponseWriter, _ *http.Request) {
+				fallbackCalled = true
+				w.WriteHeader(http.StatusUnauthorized)
+			})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.AddCookie(sessionCookie)
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusInternalServerError {
+				t.Errorf("RequireSession missing next status = %d, want 500", rec.Code)
+			}
+			if fallbackCalled {
+				t.Error("RequireSession invoked onUnauthenticated for authenticated request with missing next")
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "Cache-Control", Actual: got, Want: "no-store"}))
+			}
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "X-Content-Type-Options", Actual: got, Want: "nosniff"}))
+			}
+			if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+				t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "X-Frame-Options", Actual: got, Want: "DENY"}))
+			}
+			if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+				t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "Referrer-Policy", Actual: got, Want: "no-referrer"}))
+			}
+			if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+				t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "Cross-Origin-Resource-Policy", Actual: got, Want: "same-origin"}))
+			}
+			if got := rec.Header().Get("Strict-Transport-Security"); got != lpsrv.DefaultHSTS {
+				t.Error(tserr.EqualStr(&tserr.EqualStrArgs{Var: "Strict-Transport-Security", Actual: got, Want: lpsrv.DefaultHSTS}))
+			}
+		})
 	}
 }
