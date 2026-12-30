@@ -1,5 +1,5 @@
-github.com/thorsphere/lpsrv v1.0.1 h1:9t52w6i55+e3j8cR2OjgLf1LkvDTG3fhsleOm7L9Itg=
-github.com/thorsphere/lpsrv v1.0.1/go.mod h1:IgjJWwmbOuDuc9mpWnEbrXZtEMo50FhULl57OuubGCE=
+github.com/thorsphere/lpsrv v1.0.2 h1:ZRSKgm0Jt+NFmjJvuM1r04Vr2CzTLMgypA9uha5m6cA=
+github.com/thorsphere/lpsrv v1.0.2/go.mod h1:klR8p5B5U42GYVdxxQ0NCuTvgHbDYn+0Oj/d6DhvlLI=
 github.com/thorsphere/tserr v1.22.0 h1:cUbKfzNueHUDPMttS5DqmZDXcCFwfJWJUljUUjlMnuc=
 github.com/thorsphere/tserr v1.22.0/go.mod h1:/46EUg2FRJuib9V20lh+Nc0pKEqSLy3XhNrLMszW/NI=
 github.com/thorsphere/tsfio v1.9.1 h1:4QI3CMh9o0/v4xrHdIoNa4tUfBaMGiV/IBujf5vaCn0=
