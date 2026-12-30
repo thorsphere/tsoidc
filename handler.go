@@ -22,6 +22,7 @@ import (
 	"net/url"         // Import the net/url package for building authorization and token payloads.
 	"strings"         // Import the strings package for form bodies and origin normalization.
 
+	"github.com/thorsphere/lpsrv" // Import the lpsrv package for URL validation, HTTP method guards, security headers, and CSRF checks.
 	"github.com/thorsphere/tserr" // Import the tserr package for sanitized configuration errors.
 	"github.com/thorsphere/tslog" // Import the tslog package for sanitized warning diagnostics.
 )
@@ -50,12 +51,12 @@ type Authenticator struct {
 // Authorization Code Flow with PKCE (S256).
 func NewAuthenticator(cfg Config) (*Authenticator, error) {
 	// Validate the issuer URL without exposing raw values in errors.
-	if err := validateURL(issuerURLEnv, cfg.IssuerURL); err != nil {
+	if err := lpsrv.ValidateEndpointURL(issuerURLEnv, cfg.IssuerURL); err != nil {
 		// Reject invalid issuer URLs.
 		return nil, err
 	}
 	// Validate the redirect URL without exposing raw values in errors.
-	if err := validateURL(redirectURLEnv, cfg.RedirectURL); err != nil {
+	if err := lpsrv.ValidateEndpointURL(redirectURLEnv, cfg.RedirectURL); err != nil {
 		// Reject invalid redirect URLs.
 		return nil, err
 	}
@@ -127,10 +128,10 @@ func NewAuthenticator(cfg Config) (*Authenticator, error) {
 // the state, nonce, and verifier in an encrypted cookie and redirecting to the provider.
 // It accepts only GET requests and responds with 405 Method Not Allowed otherwise.
 func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
-	// Apply defensive cache and content headers to the login redirect.
-	setAuthHeaders(w)
+	// Apply baseline security headers to the login redirect.
+	lpsrv.SetSecurityHeaders(w)
 	// Reject non-GET requests so misconfigured routes cannot trigger login side effects.
-	if !requireMethod(w, r, http.MethodGet) {
+	if !lpsrv.RequireMethod(w, r, "OIDC login", http.MethodGet) {
 		// Stop before generating state or setting cookies.
 		return
 	}
@@ -223,10 +224,10 @@ func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
 // credentials, verifying the ID token, and minting a signed session cookie.
 // It accepts only GET requests and responds with 405 Method Not Allowed otherwise.
 func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
-	// Apply defensive cache and content headers to the callback response.
-	setAuthHeaders(w)
+	// Apply baseline security headers to the callback response.
+	lpsrv.SetSecurityHeaders(w)
 	// Reject non-GET requests so misconfigured routes cannot trigger token exchange.
-	if !requireMethod(w, r, http.MethodGet) {
+	if !lpsrv.RequireMethod(w, r, "OIDC callback", http.MethodGet) {
 		// Stop before clearing cookies or calling the token endpoint.
 		return
 	}
@@ -335,10 +336,10 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 // the session cookie, and responds with 204 No Content. It accepts only POST
 // requests and responds with 405 Method Not Allowed otherwise.
 func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
-	// Apply defensive cache and content headers to the logout response.
-	setAuthHeaders(w)
+	// Apply baseline security headers to the logout response.
+	lpsrv.SetSecurityHeaders(w)
 	// Reject non-POST requests so GET logouts cannot be triggered cross-site.
-	if !requireMethod(w, r, http.MethodPost) {
+	if !lpsrv.RequireMethod(w, r, "OIDC logout", http.MethodPost) {
 		// Stop without clearing the session cookie.
 		return
 	}
@@ -351,8 +352,11 @@ func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		// Stop before dereferencing uninitialized fields.
 		return
 	}
-	// Require same-origin browser metadata before clearing the session.
-	if !a.isSameOrigin(r) {
+	// Require same-origin browser metadata anchored to the configured redirect origin.
+	if !lpsrv.IsSameOriginRequest(r, lpsrv.SameOriginConfig{
+		AllowedOrigins: []string{a.redirectOrigin},
+		RequireHTTPS:   a.cookies.secure,
+	}) {
 		// Reject potential cross-site logout requests.
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		// Stop without clearing the session cookie.
@@ -366,15 +370,16 @@ func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 
 // RequireSession wraps next so requests must carry a valid session cookie.
 // Requests without a valid session invoke onUnauthenticated, or receive 401
-// Unauthorized if onUnauthenticated is nil. If next is nil, every request
-// receives 500 Internal Server Error so the middleware fails closed.
+// Unauthorized if onUnauthenticated is nil. If next is a nil interface or a
+// nil http.HandlerFunc, every request receives 500 Internal Server Error so
+// the middleware fails closed.
 func (a *Authenticator) RequireSession(next http.Handler, onUnauthenticated http.HandlerFunc) http.Handler {
 	// Return middleware enforcing the signed session cookie.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Fail closed if the authenticator or its cookie codec is nil.
 		if a == nil || a.cookies == nil {
-			// Apply defensive cache and content headers to the error response.
-			setAuthHeaders(w)
+			// Apply baseline security headers to the error response.
+			lpsrv.SetSecurityHeaders(w)
 			// Log a sanitized warning without exposing internal state.
 			tslog.Warn("OIDC authenticator is not initialized for session validation")
 			// Return a generic internal server error response.
@@ -383,9 +388,9 @@ func (a *Authenticator) RequireSession(next http.Handler, onUnauthenticated http
 			return
 		}
 		// Fail closed if no protected handler was supplied.
-		if next == nil {
-			// Apply defensive cache and content headers to the error response.
-			setAuthHeaders(w)
+		if lpsrv.IsMissingHandler(next) {
+			// Apply baseline security headers to the error response.
+			lpsrv.SetSecurityHeaders(w)
 			// Log a sanitized warning without exposing internal state.
 			tslog.Warn("OIDC session middleware is missing a protected handler")
 			// Return a generic internal server error response.
@@ -473,59 +478,6 @@ func (a *Authenticator) exchangeCode(ctx context.Context, tokenEndpoint, code, c
 	}
 	// Return the raw ID token string for verification.
 	return tok.IDToken, nil
-}
-
-// isSameOrigin reports whether r includes same-origin Sec-Fetch-Site or Origin metadata
-// matching the configured redirect URL origin.
-func (a *Authenticator) isSameOrigin(r *http.Request) bool {
-	// Read browser CSRF protection headers.
-	fetchSite := r.Header.Get("Sec-Fetch-Site")
-	origin := r.Header.Get("Origin")
-	// Require at least one same-origin signal to fail closed against CSRF.
-	if fetchSite == "" && origin == "" {
-		// Reject requests without Origin or Sec-Fetch-Site headers.
-		return false
-	}
-	// Reject requests marked as cross-site or same-site by Fetch Metadata.
-	if fetchSite != "" && fetchSite != "same-origin" {
-		// Reject non-same-origin requests.
-		return false
-	}
-	// Reject requests whose Origin header does not match the configured origin.
-	// Allow Origin: null only when Fetch Metadata confirms the request is same-origin,
-	// as Firefox sends Origin: null under Referrer-Policy: no-referrer.
-	if origin != "" && strings.ToLower(origin) != a.redirectOrigin && !(fetchSite == "same-origin" && strings.EqualFold(origin, "null")) {
-		// Reject mismatched origins.
-		return false
-	}
-	// Allow the verified same-origin request.
-	return true
-}
-
-// requireMethod reports whether r uses the allowed HTTP method, writing a 405
-// Method Not Allowed response with an Allow header when it does not.
-func requireMethod(w http.ResponseWriter, r *http.Request, allowed string) bool {
-	// Reject requests whose method does not match the handler contract.
-	if r.Method != allowed {
-		// Advertise the single supported method for the endpoint.
-		w.Header().Set("Allow", allowed)
-		// Return a generic method-not-allowed response.
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-		// Report that the request was rejected.
-		return false
-	}
-	// Report that the request method is allowed.
-	return true
-}
-
-// setAuthHeaders applies standard cache and hardening headers to auth endpoint responses.
-func setAuthHeaders(w http.ResponseWriter) {
-	// Prevent caching of redirects, cookies, and authentication failures.
-	w.Header().Set("Cache-Control", "no-store")
-	// Prevent MIME type sniffing.
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// Suppress Referer leakage from authentication responses.
-	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
 // randomBase64URL returns n cryptographically random bytes encoded as unpadded base64url.
