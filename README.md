@@ -45,10 +45,14 @@ confidential client credentials, and stateless cookies.
   and optional `nbf` with a 60-second clock skew window.
 - **CSRF, method, and header protections:** Enforces `GET` on login/callback
   and `POST` on logout (`405 Method Not Allowed` with `Allow` otherwise),
-  requires same-origin metadata on logout, emits `Cache-Control: no-store`,
-  `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer` on auth
+  requires same-origin metadata on logout (rejecting duplicate or mismatched
+  `Origin`/`Sec-Fetch-Site` headers), emits baseline security headers via
+  `lpsrv.SetSecurityHeaders` (`Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`,
+  and `Strict-Transport-Security: max-age=63072000; includeSubDomains`) on auth
   responses, and fails closed on nil receivers, missing dependencies, or nil
-  `next` handlers.
+  `next` handlers (including typed nil `http.HandlerFunc` values).
 - **Redacted errors and logging:** Omits environment values, secrets, URLs,
   authorization codes, tokens, and raw response bodies from returned errors and
   `tslog` warnings.
@@ -158,7 +162,8 @@ the `Config` struct before calling `NewAuthenticator`.
 - `RequireSession` — wraps an `http.Handler` so requests must carry a valid,
   unexpired session cookie. Invokes `onUnauthenticated` when unauthenticated,
   or responds with `401 Unauthorized` if it is `nil`. Returns `500 Internal
-  Server Error` if the receiver or `next` is `nil`.
+  Server Error` if the receiver or `next` (including a typed nil
+  `http.HandlerFunc`) is `nil`.
 
 Unsupported methods on `HandleLogin`, `HandleCallback`, and `HandleLogout`
 receive `405 Method Not Allowed` with an `Allow` header, so mounting these
