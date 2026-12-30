@@ -12,13 +12,12 @@ package tsoidc
 
 // Import packages
 import (
-	"net/url" // Import the net/url package for parsing OIDC URLs.
 	"os"      // Import the os package for optional environment settings.
-	"strconv" // Import the strconv package for validating explicit ports and timeouts.
-	"strings" // Import the strings package for checking URL components.
+	"strconv" // Import the strconv package for validating timeouts.
+	"strings" // Import the strings package for checking cookie prefixes and whitespace.
 	"time"    // Import the time package for session and HTTP timeouts.
 
-	"github.com/thorsphere/lpsrv" // Import the lpsrv package for required environment values.
+	"github.com/thorsphere/lpsrv" // Import the lpsrv package for required environment values and endpoint URL validation.
 	"github.com/thorsphere/tserr" // Import the tserr package for sanitized configuration errors.
 )
 
@@ -83,12 +82,12 @@ func ConfigFromEnv() (Config, error) {
 		*field.dest = value
 	}
 	// Validate the issuer URL without changing its exact identifier.
-	if err := validateURL(issuerURLEnv, cfg.IssuerURL); err != nil {
+	if err := lpsrv.ValidateEndpointURL(issuerURLEnv, cfg.IssuerURL); err != nil {
 		// Reject invalid issuer URLs before returning configuration.
 		return Config{}, err
 	}
 	// Validate the callback URL without changing its registered value.
-	if err := validateURL(redirectURLEnv, cfg.RedirectURL); err != nil {
+	if err := lpsrv.ValidateEndpointURL(redirectURLEnv, cfg.RedirectURL); err != nil {
 		// Reject invalid callback URLs before returning configuration.
 		return Config{}, err
 	}
@@ -153,36 +152,5 @@ func validateCookiePrefix(prefix string) error {
 		}
 	}
 	// Indicate that the cookie prefix meets the configuration contract.
-	return nil
-}
-
-// validateURL returns an error naming field, but not rawURL, if rawURL is not
-// an absolute HTTPS URL or an HTTP URL on an explicit loopback host. Paths are allowed.
-func validateURL(field, rawURL string) error {
-	// Parse the URL without including parser diagnostics in returned errors.
-	u, err := url.Parse(rawURL)
-	// Reject relative or opaque URLs, credentials, and even empty query or fragment delimiters.
-	if err != nil || !u.IsAbs() || u.Opaque != "" || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.ContainsAny(rawURL, "# ") {
-		// Describe the URL contract without revealing the supplied value.
-		return tserr.InvalidFormat(&tserr.InvalidFormatArgs{F: field, Detail: "must be an absolute URL without spaces, credentials, query, or fragment"})
-	}
-	// Check any explicit port, including an empty one after a colon.
-	if port := u.Port(); port != "" || strings.HasSuffix(u.Host, ":") {
-		// Parse the port as a decimal TCP port number.
-		n, err := strconv.Atoi(port)
-		// Require the port to be in the valid TCP range.
-		if err != nil || n < 1 || n > 65535 {
-			// Report the port constraint without exposing the URL.
-			return tserr.InvalidFormat(&tserr.InvalidFormatArgs{F: field, Detail: "must use a valid TCP port between 1 and 65535"})
-		}
-	}
-	// Compare hostnames case-insensitively for the local development exception.
-	host := strings.ToLower(u.Hostname())
-	// Match the web upstream's explicit loopback hosts for cleartext HTTP.
-	if u.Scheme != "https" && !(u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1")) {
-		// Reject any other transport without exposing the URL.
-		return tserr.InvalidFormat(&tserr.InvalidFormatArgs{F: field, Detail: "must use HTTPS except for local loopback development"})
-	}
-	// Indicate that the URL meets the configuration contract.
 	return nil
 }
