@@ -50,10 +50,14 @@ toolkit package, not an application or framework.
   only for `HandleLogin` / `HandleCallback`, `POST` only for `HandleLogout`;
   return `405 Method Not Allowed` with `Allow` otherwise). Enforce same-origin
   checks (`Sec-Fetch-Site` / `Origin`, allowing `Origin: null` only with
-  `Sec-Fetch-Site: same-origin`) on `HandleLogout` and emit `Cache-Control:
-  no-store`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy:
-  no-referrer` on auth responses. Fail closed on nil receivers, missing
-  dependencies, or nil `next` handlers.
+  `Sec-Fetch-Site: same-origin`, anchored to the configured redirect origin via
+  `lpsrv.IsSameOriginRequest`) on `HandleLogout` and emit baseline security
+  headers via `lpsrv.SetSecurityHeaders` (`Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`,
+  and `Strict-Transport-Security`) on auth responses. Fail closed on nil
+  receivers, missing dependencies, or missing `next` handlers (including typed
+  nil `http.HandlerFunc` values via `lpsrv.IsMissingHandler`).
 - **JWT and JWK verification:** Reject `alg: none`, empty `alg`, missing
   `kid`, and any `crit` header extensions (including `null`). Enforce minimum
   RSA modulus length (2048 bits), valid odd RSA exponents, curve membership
