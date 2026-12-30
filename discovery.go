@@ -21,6 +21,7 @@ import (
 	"sync"          // Import the sync package for thread-safe discovery caching.
 	"time"          // Import the time package for HTTP timeouts and cache TTLs.
 
+	"github.com/thorsphere/lpsrv" // Import the lpsrv package for endpoint URL validation.
 	"github.com/thorsphere/tserr" // Import the tserr package for sanitized OIDC errors.
 )
 
@@ -148,17 +149,17 @@ func fetchDiscovery(ctx context.Context, issuerURL string, timeout time.Duration
 		return discoveryDocument{}, tserr.InvalidFormat(&tserr.InvalidFormatArgs{F: "OIDC discovery", Detail: "issuer does not match configured OIDC_ISSUER_URL"})
 	}
 	// Validate the authorization endpoint URL against the package transport rules.
-	if err := validateURL("authorization_endpoint", doc.AuthorizationEndpoint); err != nil {
+	if err := lpsrv.ValidateEndpointURL("authorization_endpoint", doc.AuthorizationEndpoint); err != nil {
 		// Return the sanitized URL validation error.
 		return discoveryDocument{}, err
 	}
 	// Validate the token endpoint URL against the package transport rules.
-	if err := validateURL("token_endpoint", doc.TokenEndpoint); err != nil {
+	if err := lpsrv.ValidateEndpointURL("token_endpoint", doc.TokenEndpoint); err != nil {
 		// Return the sanitized URL validation error.
 		return discoveryDocument{}, err
 	}
 	// Validate the JWKS URI against the package transport rules.
-	if err := validateURL("jwks_uri", doc.JWKSURI); err != nil {
+	if err := lpsrv.ValidateEndpointURL("jwks_uri", doc.JWKSURI); err != nil {
 		// Return the sanitized URL validation error.
 		return discoveryDocument{}, err
 	}
